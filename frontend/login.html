@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0d13">
+  <title>Sign in · Relaydesk</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+  <script src="/static/js/login.js" defer></script>
+</head>
+<body class="login-body">
+  <main class="login-shell"><a class="brand login-brand" href="/login"><span class="brand-mark">↔</span><span>relay<span class="brand-light">desk</span></span></a><div class="login-layout"><section class="login-story"><div class="eyebrow bright">PRIVATE DEVICE WORKSPACE</div><h1>Control, connected.</h1><p>One secure place for your Windows desktop and paired Android device.</p><div class="login-art"><div class="login-orbit"></div><div class="login-pc"><span></span><i></i></div><div class="login-phone"><i></i></div><b class="login-ray"></b></div><div class="login-footnote"><span>01</span> AUTHENTICATED ACCESS <span class="login-dash"></span> LOCAL NETWORK</div></section><section class="login-card"><div class="eyebrow">WELCOME BACK</div><h2>Sign in to Relaydesk</h2><p class="login-hint">Use the administrator password set during setup, or pair this device with a short-lived code.</p><div class="login-tabs"><button class="login-tab active" data-login-mode="password">Password</button><button class="login-tab" data-login-mode="pair">Pair with code</button></div><form id="password-form" class="login-form"><label for="password">Administrator password</label><input id="password" name="password" type="password" autocomplete="current-password" required minlength="1" autofocus><button class="button primary full-width login-submit" type="submit">Sign in <span>↗</span></button></form><form id="pair-form" class="login-form hidden"><label for="pair-code">Six-digit pairing code</label><input id="pair-code" name="pair-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required><button class="button primary full-width login-submit" type="submit">Pair this device <span>↗</span></button></form><div class="login-error" id="login-error" role="alert"></div><div class="login-security"><span>◇</span><p>Sessions are private to this browser. Only pair devices you recognize.</p></div></section></div><div class="login-footer"><span>RELAYDESK <b>·</b> BI-DIRECTIONAL REMOTE</span><span>LOCAL CONNECTION</span></div></main>
+</body>
+</html>
