@@ -91,6 +91,23 @@ The app binds to all network interfaces so a phone can reach it on the LAN. It u
 
 LAN access uses HTTP by default, so use a trusted Wi-Fi network. For remote internet access, put both devices on an authenticated VPN such as WireGuard or Tailscale and connect to the PC over the VPN. Do not forward port 8000 directly to the public internet. If you terminate HTTPS at a trusted reverse proxy, set `COOKIE_SECURE=true` in `.env` and ensure the proxy is configured for encrypted access and same-origin routing.
 
+## Deploy to Firebase Hosting
+
+Firebase Hosting serves the dashboard, while a small Cloud Run relay carries authenticated API requests between the website and the Windows PC. A Windows agent keeps an outbound WebSocket open, so you do not need to expose port 8000 on your router. The PC must stay awake, signed in to Windows, and connected to the internet. Android control still requires the phone to be paired with that PC over USB or ADB over Wi-Fi.
+
+1. Install and sign in to the Firebase CLI and Google Cloud CLI (`firebase login` and `gcloud auth login`).
+2. Make sure the Firebase project has a Cloud Billing account attached. Cloud Run needs billing enabled even when usage may fit its no-cost quota. [Firebase Cloud Run setup](https://firebase.google.com/docs/hosting/cloud-run)
+3. In PowerShell at the repository root, deploy using your Firebase project ID:
+
+   ```powershell
+   .\deploy-firebase.ps1 -ProjectId your-firebase-project-id
+   ```
+
+4. Start `run.bat` on the Windows PC and leave it running. In a second window, start `run-remote-agent.bat`.
+5. Open `https://your-firebase-project-id.web.app` and sign in with the administrator password from the PC's `.env` file.
+
+The script deploys a single Cloud Run relay instance because its WebSocket connections, browser sessions, and short-lived pairing codes are held in memory. If Cloud Run restarts the relay, browsers must sign in again and pending pairing codes expire. Cloud Run disconnects WebSockets at the configured 60-minute request timeout, and the browser and Windows agent reconnect automatically. An open WebSocket keeps Cloud Run active and can incur charges; see [Cloud Run WebSocket behavior and billing](https://docs.cloud.google.com/run/docs/triggering/websockets). The Firebase Hosting rewrite handles HTTP API calls; the browser connects to the Cloud Run `wss://` endpoint for live desktop commands. Remote file transfers are limited to 18 MB.
+
 Keep `.env` private. It contains the login password and session-signing secret. The SQLite database is stored in `state/remote_control.sqlite3` and includes paired devices and audit events. Use **Sign out** and revoke lost devices. Do not run this server under an account that should not control the desktop.
 
 ## Project map
@@ -101,6 +118,8 @@ frontend/       Responsive dashboard, login, CSS, and JavaScript modules
 android/        ADB setup notes
 setup.bat       Create venv, install dependencies, bootstrap .env
 run.bat         Start the LAN server on port 8000
+run-remote-agent.bat  Connect the Windows server to the deployed cloud relay
+deploy-firebase.ps1   Deploy the Cloud Run relay and Firebase Hosting site
 ```
 
 The interactive API reference is available at `/api/docs` after sign-in is not required for documentation, but API calls still require authentication.

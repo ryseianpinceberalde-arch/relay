@@ -37,6 +37,8 @@ def main() -> int:
         "ADB_PATH=adb\n"
         "SCRCPY_PATH=scrcpy\n"
         "ALLOWED_ANDROID_PACKAGES=com.android.settings,com.android.chrome\n"
+        "CLOUD_RELAY_URL=\n"
+        "AGENT_TOKEN=\n"
         "# Optional: semicolon-separated absolute folder paths, e.g. C:\\Users\\Name\\Downloads;C:\\Users\\Name\\Documents\n"
         "FILE_ROOTS=\n"
         "COOKIE_SECURE=false\n"

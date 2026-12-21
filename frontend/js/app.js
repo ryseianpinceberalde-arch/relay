@@ -56,6 +56,14 @@
     state.csrf = session.csrf_token;
     const device = session.device;
     state.deviceId = device.id;
+    const relayConfig = window.RELAY_CONFIG || {};
+    if (relayConfig.remote) {
+      const limit = Number(relayConfig.uploadLimitMb || 18);
+      const pcHelp = document.querySelector('#file-upload')?.parentElement?.querySelector('small');
+      const phoneHelp = document.querySelector('#phone-file-upload')?.parentElement?.querySelector('small');
+      if (pcHelp) pcHelp.textContent = `Up to ${limit} MB · no overwrite`;
+      if (phoneHelp) phoneHelp.textContent = `Up to ${limit} MB · selected ADB device`;
+    }
     document.getElementById('profile-name').textContent = device.name;
     document.getElementById('profile-avatar').textContent = device.name.trim().charAt(0).toUpperCase() || 'R';
     document.getElementById('session-state').textContent = 'Secure session active';
@@ -68,7 +76,7 @@
       document.getElementById('side-status-dot').classList.toggle('online', connected);
       document.getElementById('side-status-dot').classList.toggle('offline', !connected);
     });
-    window.RemoteSocket.connect();
+    window.RemoteSocket.connect(session.websocket_ticket || '');
     document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => showView(button.dataset.view)));
     document.getElementById('signout-button').addEventListener('click', async () => {
       try { await api('/api/auth/logout', { method: 'POST', body: {} }); } catch { /* Session may already have expired. */ }
@@ -281,6 +289,7 @@
     const file = event.target.files && event.target.files[0];
     event.target.value = '';
     if (!file || !state.rootId) return;
+    if (!withinTransferLimit(file)) return;
     const form = new FormData(); form.append('root_id', state.rootId); form.append('directory', state.filePath); form.append('file', file);
     try { await api('/api/files/upload', { method: 'POST', body: form }); toast(`${file.name} uploaded.`, 'success'); browseFiles(); }
     catch (error) { toast(error.message, 'error'); }
@@ -290,6 +299,7 @@
     const fileInput = document.getElementById('phone-file-upload');
     const file = fileInput.files && fileInput.files[0];
     if (!file) return toast('Choose a file first.', 'error');
+    if (!withinTransferLimit(file)) return;
     if (!state.phoneSerial) return toast('Connect and select an authorized Android device first.', 'error');
     const form = new FormData(); form.append('serial', state.phoneSerial); form.append('file', file);
     try { await api('/api/phone/files/push', { method: 'POST', body: form }); toast('File sent to the phone Downloads folder.', 'success'); fileInput.value = ''; document.querySelector('#phone-file-upload + span strong').textContent = 'Choose file'; }
@@ -366,6 +376,15 @@
   function text(id, value) { const node = document.getElementById(id); if (node) node.textContent = value == null ? '' : String(value); }
   function formatBytes(size) { if (size == null) return '—'; if (size < 1024) return `${size} B`; const units = ['KB', 'MB', 'GB', 'TB']; let value = size / 1024; let index = 0; while (value >= 1024 && index < units.length - 1) { value /= 1024; index++; } return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[index]}`; }
   function formatDate(timestamp) { if (!timestamp) return '—'; const date = new Date(timestamp * 1000); return Number.isNaN(date.valueOf()) ? '—' : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); }
+  function withinTransferLimit(file) {
+    const relayConfig = window.RELAY_CONFIG || {};
+    const limitMb = Number(relayConfig.remote ? relayConfig.uploadLimitMb || 18 : 50);
+    if (file.size > limitMb * 1024 * 1024) {
+      toast(`Remote uploads are limited to ${limitMb} MB.`, 'error');
+      return false;
+    }
+    return true;
+  }
 
   document.addEventListener('DOMContentLoaded', init);
 })();

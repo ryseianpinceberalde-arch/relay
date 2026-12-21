@@ -8,3 +8,5 @@ __pycache__/
 state/
 uploads/
 *.log
+firebase-public/
+.firebase/

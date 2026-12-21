@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     adb_path: str = "adb"
     scrcpy_path: str = "scrcpy"
     allowed_android_packages: str = "com.android.settings,com.android.chrome"
+    cloud_relay_url: str = ""
+    agent_token: str = ""
 
     def validate_secrets(self) -> None:
         if len(self.admin_password) < 12 or self.admin_password.startswith("replace-with-"):
