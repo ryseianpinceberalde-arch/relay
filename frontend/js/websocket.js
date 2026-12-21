@@ -9,6 +9,7 @@
       this.counter = 0;
       this.authenticated = false;
       this.ticket = '';
+      this.freeStatusTimer = null;
     }
 
     connect(ticket = '') {
@@ -17,6 +18,19 @@
       this.closedByUser = false;
       this.authenticated = false;
       const relay = window.RELAY_CONFIG || {};
+      if (relay.mode === 'firebase-rtdb') {
+        window.FirebaseRelay.ensureAuth().then(() => {
+          if (this.closedByUser) return;
+          this.authenticated = true;
+          window.FirebaseRelay.isOnline();
+          if (!this.freeStatusTimer) this.freeStatusTimer = window.setInterval(() => window.FirebaseRelay.isOnline(), 15000);
+        }).catch(error => {
+          this.authenticated = false;
+          this.dispatchEvent(new CustomEvent('connection', { detail: { connected: false, error: error.message } }));
+          if (!this.closedByUser) window.setTimeout(() => this.connect(), 3000);
+        });
+        return;
+      }
       const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const base = relay.websocketUrl || `${scheme}//${location.host}`;
       const socket = new WebSocket(`${base.replace(/\/$/, '')}/ws${relay.remote ? '/browser' : ''}`);
@@ -73,6 +87,15 @@
     }
 
     send(type, data = {}) {
+      const relay = window.RELAY_CONFIG || {};
+      if (relay.mode === 'firebase-rtdb') {
+        if (!this.authenticated || !window.FirebaseRelay.online) return Promise.reject(new Error('Windows control channel is offline.'));
+        const id = `${Date.now().toString(36)}-${(++this.counter).toString(36)}`;
+        return window.FirebaseRelay.sendControl({ id, type, data }, 10000).then(ack => {
+          if (ack && ack.ok) return ack.result;
+          throw new Error(ack?.error || 'Command failed.');
+        });
+      }
       if (!this.socket || this.socket.readyState !== WebSocket.OPEN || !this.authenticated) return Promise.reject(new Error('Live connection is offline.'));
       const id = `${Date.now().toString(36)}-${(++this.counter).toString(36)}`;
       return new Promise((resolve, reject) => {
@@ -87,6 +110,9 @@
 
     close() {
       this.closedByUser = true;
+      if (this.freeStatusTimer) window.clearInterval(this.freeStatusTimer);
+      this.freeStatusTimer = null;
+      window.FirebaseRelay?.close();
       if (this.socket) this.socket.close();
     }
   }

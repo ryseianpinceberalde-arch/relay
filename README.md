@@ -93,22 +93,23 @@ LAN access uses HTTP by default, so use a trusted Wi-Fi network. For remote inte
 
 ## Deploy to Firebase Hosting
 
-Firebase Hosting serves the dashboard, while a small Cloud Run relay carries authenticated API requests between the website and the Windows PC. A Windows agent keeps an outbound WebSocket open, so you do not need to expose port 8000 on your router. The PC must stay awake, signed in to Windows, and connected to the internet. Android control still requires the phone to be paired with that PC over USB or ADB over Wi-Fi.
+Relaydesk uses the Firebase Spark plan: Firebase Hosting serves the dashboard and Realtime Database carries requests between the browser and the Windows PC. This deployment does not use Cloud Run or require a billing account. Spark quotas still apply; Firebase stops serving a product when its no-cost quota is reached. The PC must stay awake, signed in to Windows, and connected to the internet. Android control still requires the phone to be paired with that PC over USB or ADB over Wi-Fi.
 
-1. Install and sign in to the Firebase CLI and Google Cloud CLI (`firebase login` and `gcloud auth login`).
-2. Make sure the Firebase project has a Cloud Billing account attached. Cloud Run needs billing enabled even when usage may fit its no-cost quota. [Firebase Cloud Run setup](https://firebase.google.com/docs/hosting/cloud-run)
-3. In PowerShell at the repository root, deploy using your Firebase project ID:
+1. Install the Firebase CLI and sign in with `firebase login`. Google Cloud CLI is not used.
+2. Create the project's default Realtime Database in Firebase Console if it does not exist. Choose `asia-southeast1`; the deployment script uploads the security rules.
+3. In PowerShell at the repository root, run:
 
    ```powershell
-   .\deploy-firebase.ps1 -ProjectId your-firebase-project-id
+   .\deploy-firebase.ps1
    ```
 
+   The script enables anonymous Firebase Authentication, builds the static site and restricted database rules, and deploys Firebase Hosting and Realtime Database rules. It fills Firebase connection settings in `.env`.
 4. Start `run.bat` on the Windows PC and leave it running. In a second window, start `run-remote-agent.bat`.
-5. Open `https://your-firebase-project-id.web.app` and sign in with the administrator password from the PC's `.env` file.
+5. Open `https://relaydesk-ryse-20261221.web.app` and sign in with the administrator password from the PC's `.env` file.
 
-The script deploys a single Cloud Run relay instance because its WebSocket connections, browser sessions, and short-lived pairing codes are held in memory. If Cloud Run restarts the relay, browsers must sign in again and pending pairing codes expire. Cloud Run disconnects WebSockets at the configured 60-minute request timeout, and the browser and Windows agent reconnect automatically. An open WebSocket keeps Cloud Run active and can incur charges; see [Cloud Run WebSocket behavior and billing](https://docs.cloud.google.com/run/docs/triggering/websockets). The Firebase Hosting rewrite handles HTTP API calls; the browser connects to the Cloud Run `wss://` endpoint for live desktop commands. Remote file transfers are limited to 18 MB.
+The free plan is quota-limited, not unlimited. Firebase Spark currently includes up to 1 GB of Realtime Database storage and 10 GB of monthly database downloads, and Hosting includes 10 GB of monthly data transfer. Relaydesk limits remote file transfers to 4 MB and refreshes screenshots every five minutes while the screen view is open to reduce database traffic. If a Spark quota is reached, Firebase may pause that service until the quota resets.
 
-Keep `.env` private. It contains the login password and session-signing secret. The SQLite database is stored in `state/remote_control.sqlite3` and includes paired devices and audit events. Use **Sign out** and revoke lost devices. Do not run this server under an account that should not control the desktop.
+Keep `.env` private. It contains the login password, session-signing secret, and Firebase agent credential. The SQLite database is stored in `state/remote_control.sqlite3` and includes paired devices and audit events. Use **Sign out** and revoke lost devices. Do not run this server under an account that should not control the desktop.
 
 ## Project map
 
@@ -118,11 +119,11 @@ frontend/       Responsive dashboard, login, CSS, and JavaScript modules
 android/        ADB setup notes
 setup.bat       Create venv, install dependencies, bootstrap .env
 run.bat         Start the LAN server on port 8000
-run-remote-agent.bat  Connect the Windows server to the deployed cloud relay
-deploy-firebase.ps1   Deploy the Cloud Run relay and Firebase Hosting site
+run-remote-agent.bat  Connect the Windows server to Firebase Realtime Database
+deploy-firebase.ps1   Deploy Firebase Spark Authentication, database rules, and Hosting
 ```
 
-The interactive API reference is available at `/api/docs` after sign-in is not required for documentation, but API calls still require authentication.
+The interactive API reference is available at `/api/docs`. API calls still require authentication.
 
 ## Troubleshooting
 
@@ -134,13 +135,4 @@ The interactive API reference is available at `/api/docs` after sign-in is not r
 - **scrcpy not found:** install scrcpy separately and set `SCRCPY_PATH` to its executable.
 - **Power request rejected:** Windows policy or user permissions may block the operation. Shutdown and restart use a 30-second delay; use the cancel button to abort a pending request.
 
-## Verification
-
-Run the project checks from the repository root:
-
-```powershell
-python -m compileall -q backend
-python -m unittest discover -s tests -v
-```
-
-`tests/` contains API and service checks. Hardware-dependent mouse, keyboard, screenshot, power, ADB, and scrcpy behavior must be verified on the actual Windows desktop and authorized Android device.
+Hardware-dependent mouse, keyboard, screenshot, power, ADB, and scrcpy behavior must be used from the actual Windows desktop session and an authorized Android device.

@@ -1,0 +1,32 @@
+{
+  "rules": {
+    "requests": {
+      ".read": "auth != null && auth.uid == '__AGENT_UID__'",
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || auth.uid == '__AGENT_UID__')",
+        "$requestId": {
+          ".write": "auth != null && (auth.uid == '__AGENT_UID__' || (auth.uid == $uid && (!newData.exists() || root.child('sessions').child($uid).child('expires_at_ms').val() > now || newData.child('path').val() == '/api/auth/login' || newData.child('path').val() == '/api/auth/pair')))"
+        }
+      }
+    },
+    "responses": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || auth.uid == '__AGENT_UID__')",
+        "$requestId": {
+          ".write": "auth != null && (auth.uid == '__AGENT_UID__' || (auth.uid == $uid && !newData.exists()))"
+        }
+      }
+    },
+    "sessions": {
+      ".read": "auth != null && auth.uid == '__AGENT_UID__'",
+      "$uid": {
+        ".read": "auth != null && (auth.uid == $uid || auth.uid == '__AGENT_UID__')",
+        ".write": "auth != null && auth.uid == '__AGENT_UID__'"
+      }
+    },
+    "status": {
+      ".read": "auth != null",
+      ".write": "auth != null && auth.uid == '__AGENT_UID__'"
+    }
+  }
+}

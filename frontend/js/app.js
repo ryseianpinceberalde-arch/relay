@@ -57,7 +57,7 @@
     const device = session.device;
     state.deviceId = device.id;
     const relayConfig = window.RELAY_CONFIG || {};
-    if (relayConfig.remote) {
+    if (relayConfig.remote || relayConfig.mode === 'firebase-rtdb') {
       const limit = Number(relayConfig.uploadLimitMb || 18);
       const pcHelp = document.querySelector('#file-upload')?.parentElement?.querySelector('small');
       const phoneHelp = document.querySelector('#phone-file-upload')?.parentElement?.querySelector('small');
@@ -210,7 +210,8 @@
   function beginScreenshotLoop() {
     if (state.screenshotTimer) clearInterval(state.screenshotTimer);
     if (!document.hidden && document.getElementById('view-screen').classList.contains('active')) {
-      state.screenshotTimer = window.setInterval(() => { document.getElementById('screen-image').src = `/api/pc/screenshot?t=${Date.now()}`; }, 5000);
+      const interval = (window.RELAY_CONFIG || {}).mode === 'firebase-rtdb' ? 300000 : 5000;
+      state.screenshotTimer = window.setInterval(() => { document.getElementById('screen-image').src = `/api/pc/screenshot?t=${Date.now()}`; }, interval);
     }
   }
   function fullscreenScreenshot() {
@@ -378,7 +379,7 @@
   function formatDate(timestamp) { if (!timestamp) return '—'; const date = new Date(timestamp * 1000); return Number.isNaN(date.valueOf()) ? '—' : date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); }
   function withinTransferLimit(file) {
     const relayConfig = window.RELAY_CONFIG || {};
-    const limitMb = Number(relayConfig.remote ? relayConfig.uploadLimitMb || 18 : 50);
+    const limitMb = Number(relayConfig.remote || relayConfig.mode === 'firebase-rtdb' ? relayConfig.uploadLimitMb || 18 : 50);
     if (file.size > limitMb * 1024 * 1024) {
       toast(`Remote uploads are limited to ${limitMb} MB.`, 'error');
       return false;

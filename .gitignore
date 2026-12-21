@@ -10,3 +10,4 @@ uploads/
 *.log
 firebase-public/
 .firebase/
+database.rules.json

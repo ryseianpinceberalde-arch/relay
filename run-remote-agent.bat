@@ -10,4 +10,4 @@ if not exist "venv\Scripts\activate.bat" (
   exit /b 1
 )
 call "venv\Scripts\activate.bat"
-python -m backend.agent
+python -m backend.firebase_agent

@@ -10,10 +10,12 @@
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
-    try {
-      const response = await fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
-      if (response.ok) { location.replace('/'); return; }
-    } catch { /* The form shows an actionable error if the server cannot be reached. */ }
+    if ((window.RELAY_CONFIG || {}).mode !== 'firebase-rtdb') {
+      try {
+        const response = await fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
+        if (response.ok) { location.replace('/'); return; }
+      } catch { /* The form shows an actionable error if the server cannot be reached. */ }
+    }
 
     const forms = { password: document.getElementById('password-form'), pair: document.getElementById('pair-form') };
     const error = document.getElementById('login-error');
