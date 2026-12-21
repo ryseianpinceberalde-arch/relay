@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 if not exist ".env" (
-  echo Missing .env. Run setup.bat and deploy-firebase.ps1 first.
+  echo Missing .env. Run setup.bat and configure Supabase first.
   exit /b 1
 )
 if not exist "venv\Scripts\activate.bat" (
@@ -10,4 +10,4 @@ if not exist "venv\Scripts\activate.bat" (
   exit /b 1
 )
 call "venv\Scripts\activate.bat"
-python -m backend.firebase_agent
+python -m backend.supabase_agent

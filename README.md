@@ -93,23 +93,25 @@ LAN access uses HTTP by default, so use a trusted Wi-Fi network. For remote inte
 
 ## Deploy to Firebase Hosting
 
-Relaydesk uses the Firebase Spark plan: Firebase Hosting serves the dashboard and Realtime Database carries requests between the browser and the Windows PC. This deployment does not use Cloud Run or require a billing account. Spark quotas still apply; Firebase stops serving a product when its no-cost quota is reached. The PC must stay awake, signed in to Windows, and connected to the internet. Android control still requires the phone to be paired with that PC over USB or ADB over Wi-Fi.
+Firebase Hosting serves the dashboard. Supabase Auth and Postgres carry requests between the browser and the Windows PC. The relay uses Supabase's Data API with Row Level Security; the secret key is only used by the Windows agent and stays in `.env`. This deployment does not use Cloud Run and does not require a billing account. The PC must stay awake, signed in to Windows, and connected to the internet. Android control still requires the phone to be paired with that PC over USB or ADB over Wi-Fi.
 
-1. Install the Firebase CLI and sign in with `firebase login`. Google Cloud CLI is not used.
-2. Create the project's default Realtime Database in Firebase Console if it does not exist. Choose `asia-southeast1`; the deployment script uploads the security rules.
-3. In PowerShell at the repository root, run:
+1. Create a free Supabase project.
+2. In Supabase Authentication settings, enable anonymous sign-ins.
+3. In Supabase SQL Editor, run the SQL in `supabase/schema.sql` to create the relay tables and row-level access policies.
+4. Get the project's URL, publishable key, and secret key from Supabase Settings → API Keys. The first run of the deploy script prompts for them and hides the secret key while you type. It saves them in the local `.env`; keep that file private.
+5. Install the Firebase CLI and sign in with `firebase login`. Google Cloud CLI is not used. In PowerShell at the repository root, run:
 
    ```powershell
    .\deploy-firebase.ps1
    ```
 
-   The script enables anonymous Firebase Authentication, builds the static site and restricted database rules, and deploys Firebase Hosting and Realtime Database rules. It fills Firebase connection settings in `.env`.
-4. Start `run.bat` on the Windows PC and leave it running. In a second window, start `run-remote-agent.bat`.
-5. Open `https://relaydesk-ryse-20261221.web.app` and sign in with the administrator password from the PC's `.env` file.
+   The script checks Supabase access, builds the static site with the public key, and deploys Firebase Hosting.
+6. Start `run.bat` on the Windows PC and leave it running. In a second window, start `run-remote-agent.bat`.
+7. Open `https://relaydesk-ryse-20261221.web.app` and sign in with the administrator password from the PC's `.env` file.
 
-The free plan is quota-limited, not unlimited. Firebase Spark currently includes up to 1 GB of Realtime Database storage and 10 GB of monthly database downloads, and Hosting includes 10 GB of monthly data transfer. Relaydesk limits remote file transfers to 4 MB and refreshes screenshots every five minutes while the screen view is open to reduce database traffic. If a Spark quota is reached, Firebase may pause that service until the quota resets.
+Supabase Free currently includes a 500 MB database and 5 GB of egress. Free projects may pause after a week with too little activity. Firebase Hosting includes 10 GB of monthly data transfer. Relaydesk limits remote file transfers to 4 MB and refreshes screenshots every five minutes while the screen view is open.
 
-Keep `.env` private. It contains the login password, session-signing secret, and Firebase agent credential. The SQLite database is stored in `state/remote_control.sqlite3` and includes paired devices and audit events. Use **Sign out** and revoke lost devices. Do not run this server under an account that should not control the desktop.
+Keep `.env` private. It contains the login password, session-signing secret, and Supabase secret key. The SQLite database is stored in `state/remote_control.sqlite3` and includes paired devices and audit events. Use **Sign out** and revoke lost devices. Do not run this server under an account that should not control the desktop.
 
 ## Project map
 
@@ -119,8 +121,8 @@ frontend/       Responsive dashboard, login, CSS, and JavaScript modules
 android/        ADB setup notes
 setup.bat       Create venv, install dependencies, bootstrap .env
 run.bat         Start the LAN server on port 8000
-run-remote-agent.bat  Connect the Windows server to Firebase Realtime Database
-deploy-firebase.ps1   Deploy Firebase Spark Authentication, database rules, and Hosting
+run-remote-agent.bat  Connect the Windows server to the Supabase relay database
+deploy-firebase.ps1   Deploy the Supabase-configured dashboard to Firebase Hosting
 ```
 
 The interactive API reference is available at `/api/docs`. API calls still require authentication.

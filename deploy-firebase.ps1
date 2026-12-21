@@ -1,6 +1,5 @@
 param(
-    [string]$ProjectId = 'relaydesk-ryse-20261221',
-    [string]$WebAppId = '1:756366075788:web:42867d2b9388ed852498a9'
+    [string]$ProjectId = 'relaydesk-ryse-20261221'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,12 +18,6 @@ $Values = @{}
 foreach ($Line in Get-Content -LiteralPath $EnvPath) {
     if ($Line -match '^([A-Z_0-9]+)=(.*)$') { $Values[$Matches[1]] = $Matches[2] }
 }
-if (-not $Values['ADMIN_PASSWORD'] -or $Values['ADMIN_PASSWORD'].Length -lt 12) { throw 'ADMIN_PASSWORD is missing or too short in .env.' }
-
-function Invoke-Firebase {
-    & firebase @args
-    if ($LASTEXITCODE -ne 0) { throw "Firebase CLI failed with exit code $LASTEXITCODE." }
-}
 
 function Set-EnvValue([string]$Name, [string]$Value) {
     $lines = @(Get-Content -LiteralPath $EnvPath)
@@ -37,40 +30,46 @@ function Set-EnvValue([string]$Name, [string]$Value) {
     [IO.File]::WriteAllText($EnvPath, ([string]::Join([Environment]::NewLine, $lines) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
 }
 
-Write-Output "Checking Firebase project $ProjectId..."
+if (-not $Values['SUPABASE_URL']) {
+    $Values['SUPABASE_URL'] = (Read-Host 'Paste the Supabase Project URL').Trim()
+    Set-EnvValue 'SUPABASE_URL' $Values['SUPABASE_URL']
+}
+if (-not $Values['SUPABASE_PUBLISHABLE_KEY']) {
+    $Values['SUPABASE_PUBLISHABLE_KEY'] = (Read-Host 'Paste the Supabase publishable key').Trim()
+    Set-EnvValue 'SUPABASE_PUBLISHABLE_KEY' $Values['SUPABASE_PUBLISHABLE_KEY']
+}
+if (-not $Values['SUPABASE_SECRET_KEY']) {
+    $SecureSecret = Read-Host 'Paste the Supabase secret key (input is hidden)' -AsSecureString
+    $SecretPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecureSecret)
+    try { $Values['SUPABASE_SECRET_KEY'] = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($SecretPointer) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($SecretPointer) }
+    Set-EnvValue 'SUPABASE_SECRET_KEY' $Values['SUPABASE_SECRET_KEY']
+}
+if (-not $Values['SUPABASE_URL'].StartsWith('https://')) { throw 'SUPABASE_URL must start with https://.' }
+
+function Invoke-Firebase {
+    & firebase @args
+    if ($LASTEXITCODE -ne 0) { throw "Firebase CLI failed with exit code $LASTEXITCODE." }
+}
+
+Write-Output "Checking Firebase Hosting project $ProjectId..."
 Invoke-Firebase projects:list --project $ProjectId | Out-Null
 
-$SdkConfigPath = Join-Path ([IO.Path]::GetTempPath()) ("relaydesk-firebase-" + [Guid]::NewGuid().ToString('N') + '.json')
+$AdminHeaders = @{ apikey = $Values['SUPABASE_SECRET_KEY'] }
+if ($Values['SUPABASE_SECRET_KEY'].StartsWith('eyJ')) {
+    $AdminHeaders['Authorization'] = "Bearer $($Values['SUPABASE_SECRET_KEY'])"
+}
 try {
-    Invoke-Firebase apps:sdkconfig WEB $WebAppId --project $ProjectId --out $SdkConfigPath
-    if (-not (Test-Path -LiteralPath $SdkConfigPath)) { throw 'Could not download the Firebase Web app config.' }
-    $SdkConfig = Get-Content -LiteralPath $SdkConfigPath -Raw | ConvertFrom-Json
-    if (-not $SdkConfig.apiKey -or -not $SdkConfig.databaseURL) {
-        throw 'Realtime Database is not ready. In Firebase Console, open Realtime Database, create the default database in asia-southeast1 using Locked mode, then rerun this script.'
-    }
-
-    Write-Output 'Enabling anonymous Firebase Authentication for the free relay...'
-    Invoke-Firebase deploy --only auth --project $ProjectId
-
-    if (-not $Values['FIREBASE_AGENT_UID'] -or -not $Values['FIREBASE_AGENT_REFRESH_TOKEN']) {
-        $AuthUrl = "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$($SdkConfig.apiKey)"
-        $AgentAuth = Invoke-RestMethod -Method Post -Uri $AuthUrl -ContentType 'application/json' -Body '{"returnSecureToken":true}'
-        Set-EnvValue 'FIREBASE_AGENT_UID' $AgentAuth.localId
-        Set-EnvValue 'FIREBASE_AGENT_REFRESH_TOKEN' $AgentAuth.refreshToken
-        $Values['FIREBASE_AGENT_UID'] = $AgentAuth.localId
-        $Values['FIREBASE_AGENT_REFRESH_TOKEN'] = $AgentAuth.refreshToken
-    }
-
-    Set-EnvValue 'FIREBASE_API_KEY' $SdkConfig.apiKey
-    Set-EnvValue 'FIREBASE_DATABASE_URL' $SdkConfig.databaseURL
-    & $Python (Join-Path $ProjectRoot 'build_firebase_free.py') --firebase-config $SdkConfigPath --agent-uid $Values['FIREBASE_AGENT_UID']
-    if ($LASTEXITCODE -ne 0) { throw 'Firebase Spark build failed.' }
-
-    Write-Output 'Deploying secure Realtime Database rules and Firebase Hosting...'
-    Invoke-Firebase deploy --only database,hosting --project $ProjectId
-    Write-Output "Free Firebase deployment complete: https://$ProjectId.web.app"
-    Write-Output 'Keep run.bat running, then start run-remote-agent.bat to connect this Windows PC.'
+    $null = Invoke-RestMethod -Method Get -Uri ($Values['SUPABASE_URL'].TrimEnd('/') + '/rest/v1/relay_status?select=status_id&limit=1') -Headers $AdminHeaders -TimeoutSec 15
 }
-finally {
-    if (Test-Path -LiteralPath $SdkConfigPath) { [IO.File]::Delete($SdkConfigPath) }
+catch {
+    throw 'Supabase is not ready. Create the tables and policies by running supabase\schema.sql in the Supabase SQL Editor, and enable Anonymous sign-ins.'
 }
+
+& $Python (Join-Path $ProjectRoot 'build_firebase_supabase.py') --supabase-url $Values['SUPABASE_URL'] --publishable-key $Values['SUPABASE_PUBLISHABLE_KEY']
+if ($LASTEXITCODE -ne 0) { throw 'Firebase Hosting build for Supabase failed.' }
+
+Write-Output 'Deploying the Supabase-connected dashboard to Firebase Hosting...'
+Invoke-Firebase deploy --only hosting --project $ProjectId
+Write-Output "Deployment complete: https://$ProjectId.web.app"
+Write-Output 'Keep run.bat and run-remote-agent.bat running on the Windows PC.'

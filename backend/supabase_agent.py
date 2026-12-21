@@ -8,9 +8,10 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 from websockets.asyncio.client import connect
@@ -25,7 +26,7 @@ ALLOWED_WS_COMMANDS = {
     "pc.keyboard.press", "pc.keyboard.type", "pc.keyboard.hotkey",
 }
 UID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
-LOG = logging.getLogger("relaydesk.firebase-agent")
+LOG = logging.getLogger("relaydesk.supabase-agent")
 
 
 @dataclass
@@ -36,128 +37,103 @@ class BrowserContext:
     lock: asyncio.Lock
 
 
-class FirebaseRelayAgent:
-    """Windows-side bridge using only Firebase Spark services and the local API."""
+class SupabaseRelayAgent:
+    """Windows-side bridge using Supabase Data API and the local FastAPI app."""
 
     def __init__(self) -> None:
         self.settings = get_settings()
-        self.database_url = self.settings.firebase_database_url.rstrip("/")
-        self.api_key = self.settings.firebase_api_key
-        self.agent_uid = self.settings.firebase_agent_uid
-        self.refresh_token = self.settings.firebase_agent_refresh_token
-        self.id_token = ""
-        self.token_expires_at = 0.0
-        self.auth_lock = asyncio.Lock()
-        self.db = httpx.AsyncClient(timeout=httpx.Timeout(connect=20, read=None, write=30, pool=30), follow_redirects=True)
+        self.supabase_url = self.settings.supabase_url.rstrip("/")
+        self.publishable_key = self.settings.supabase_publishable_key
+        self.secret_key = self.settings.supabase_secret_key
+        self.db = httpx.AsyncClient(timeout=httpx.Timeout(connect=20, read=20, write=30, pool=30))
         self.sessions: dict[str, dict[str, Any]] = {}
         self.contexts: dict[str, BrowserContext] = {}
         self.user_locks: dict[str, asyncio.Lock] = {}
-        self.inflight: set[tuple[str, str]] = set()
+        self.inflight: set[str] = set()
         self.tasks: set[asyncio.Task] = set()
         self.stopping = asyncio.Event()
+        self.last_cleanup = 0.0
 
     def _validate_config(self) -> None:
-        if not self.api_key or not self.database_url.startswith("https://"):
-            raise RuntimeError("Firebase API key and Realtime Database URL are missing from .env.")
-        if not UID_PATTERN.fullmatch(self.agent_uid) or not self.refresh_token:
-            raise RuntimeError("Firebase agent UID or refresh token is missing from .env. Run deploy-firebase-free.ps1 first.")
+        if not self.supabase_url.startswith("https://"):
+            raise RuntimeError("SUPABASE_URL must be an HTTPS Supabase project URL in .env.")
+        if not self.secret_key:
+            raise RuntimeError("SUPABASE_SECRET_KEY is missing from .env.")
         if not self.settings.admin_password:
             raise RuntimeError("ADMIN_PASSWORD is missing from the Windows .env file.")
 
-    async def refresh_auth(self) -> None:
-        async with self.auth_lock:
-            if self.id_token and time.time() < self.token_expires_at - 120:
-                return
-            response = await self.db.post(
-                "https://securetoken.googleapis.com/v1/token",
-                params={"key": self.api_key},
-                data={"grant_type": "refresh_token", "refresh_token": self.refresh_token},
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
-            if response.is_error:
-                raise RuntimeError("Could not refresh the Firebase agent sign-in. Run the free Firebase deploy script again.")
-            result = response.json()
-            if result.get("user_id") != self.agent_uid:
-                raise RuntimeError("Firebase agent token does not match the UID in the deployed security rules.")
-            self.id_token = str(result["id_token"])
-            refreshed_token = str(result.get("refresh_token", self.refresh_token))
-            if refreshed_token != self.refresh_token:
-                await asyncio.to_thread(self._persist_refresh_token, refreshed_token)
-                self.refresh_token = refreshed_token
-            self.token_expires_at = time.time() + int(result.get("expires_in", "3600"))
+    def _admin_headers(self, *, prefer: str | None = None) -> dict[str, str]:
+        headers = {"apikey": self.secret_key, "Accept": "application/json"}
+        # Legacy service_role keys are JWTs and are used in both headers. New sb_secret keys
+        # must only be sent in apikey because they are not JWTs.
+        if self.secret_key.startswith("eyJ"):
+            headers["Authorization"] = f"Bearer {self.secret_key}"
+        if prefer:
+            headers["Prefer"] = prefer
+        return headers
 
-    @staticmethod
-    def _persist_refresh_token(token: str) -> None:
-        env_path = Path(__file__).resolve().parent.parent / ".env"
-        if not env_path.is_file():
-            raise RuntimeError("Cannot save the refreshed Firebase agent token. Keep the project .env file in place.")
-        lines = env_path.read_text(encoding="utf-8").splitlines()
-        prefix = "FIREBASE_AGENT_REFRESH_TOKEN="
-        replacement = prefix + token
-        found = False
-        for index, line in enumerate(lines):
-            if line.startswith(prefix):
-                lines[index] = replacement
-                found = True
-        if not found:
-            lines.append(replacement)
-        temporary = env_path.with_name(".env.relaydesk.tmp")
-        temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        os.replace(temporary, env_path)
+    def _table_url(self, table: str) -> str:
+        return f"{self.supabase_url}/rest/v1/{table}"
 
-    def _db_url(self, path: str) -> str:
-        safe = "/".join(part for part in path.strip("/").split("/") if part)
-        return f"{self.database_url}/{safe}.json" if safe else f"{self.database_url}/.json"
-
-    async def db_request(self, method: str, path: str, *, json_body: Any = None) -> httpx.Response:
-        await self.refresh_auth()
+    async def _admin_request(
+        self,
+        method: str,
+        table: str,
+        *,
+        params: dict[str, str] | None = None,
+        body: Any = None,
+        prefer: str | None = None,
+    ) -> httpx.Response:
         response = await self.db.request(
-            method, self._db_url(path), params={"auth": self.id_token}, json=json_body,
+            method,
+            self._table_url(table),
+            params=params,
+            json=body,
+            headers=self._admin_headers(prefer=prefer),
         )
-        if response.status_code == 401:
-            self.id_token = ""
-            await self.refresh_auth()
-            response = await self.db.request(
-                method, self._db_url(path), params={"auth": self.id_token}, json=json_body,
-            )
         if response.is_error:
-            raise RuntimeError(f"Firebase Realtime Database returned HTTP {response.status_code}.")
+            LOG.warning("Supabase Data API returned HTTP %s for %s %s.", response.status_code, method, table)
+            raise RuntimeError(f"Supabase Data API returned HTTP {response.status_code} for {table}.")
         return response
 
-    async def db_get(self, path: str) -> Any:
-        return (await self.db_request("GET", path)).json()
-
-    async def db_put(self, path: str, value: Any) -> None:
-        await self.db_request("PUT", path, json_body=value)
-
-    async def db_delete(self, path: str) -> None:
-        await self.db_request("DELETE", path)
+    async def _load_sessions(self) -> None:
+        response = await self._admin_request(
+            "GET", "relay_sessions",
+            params={"select": "user_id,device_id,name,kind,expires_at_ms"},
+        )
+        now_ms = int(time.time() * 1000)
+        rows = response.json()
+        if not isinstance(rows, list):
+            raise RuntimeError("Supabase returned invalid relay session data.")
+        self.sessions = {
+            str(row["user_id"]): row
+            for row in rows
+            if isinstance(row, dict)
+            and UID_PATTERN.fullmatch(str(row.get("user_id", "")))
+            and int(row.get("expires_at_ms", 0)) > now_ms
+        }
 
     async def run(self) -> None:
         self._validate_config()
-        self.sessions = await self.db_get("sessions") or {}
-        self.sessions = {
-            uid: value for uid, value in self.sessions.items()
-            if UID_PATTERN.fullmatch(uid) and isinstance(value, dict) and int(value.get("expires_at_ms", 0)) > time.time() * 1000
-        }
+        await self._load_sessions()
         await self._set_status(True)
-        LOG.info("Connected to Firebase Realtime Database as the Windows relay agent.")
-        listener = asyncio.create_task(self._listen_requests())
+        LOG.info("Connected to Supabase. The Windows relay agent is online.")
+        poller = asyncio.create_task(self._poll_requests())
         heartbeat = asyncio.create_task(self._heartbeat())
         try:
-            done, _ = await asyncio.wait({listener, heartbeat}, return_when=asyncio.FIRST_EXCEPTION)
+            done, _ = await asyncio.wait({poller, heartbeat}, return_when=asyncio.FIRST_EXCEPTION)
             for task in done:
                 error = task.exception()
                 if error:
                     raise error
-            raise RuntimeError("Firebase relay background task stopped unexpectedly.")
+            raise RuntimeError("Supabase relay background task stopped unexpectedly.")
         finally:
             self.stopping.set()
-            listener.cancel()
+            poller.cancel()
             heartbeat.cancel()
             for task in list(self.tasks):
                 task.cancel()
-            await asyncio.gather(listener, heartbeat, *self.tasks, return_exceptions=True)
+            await asyncio.gather(poller, heartbeat, *self.tasks, return_exceptions=True)
             await self._set_status(False)
             await self.close()
 
@@ -171,82 +147,63 @@ class FirebaseRelayAgent:
 
     async def _set_status(self, online: bool) -> None:
         try:
-            await self.db_put("status/agent", {
-                "online": online,
-                "last_seen": int(time.time() * 1000),
-            })
+            await self._admin_request(
+                "POST", "relay_status",
+                params={"on_conflict": "status_id"},
+                body={"status_id": "agent", "online": online, "updated_at": datetime.now(timezone.utc).isoformat()},
+                prefer="resolution=merge-duplicates,return=minimal",
+            )
         except Exception as exc:
             if online:
-                LOG.warning("Could not update Firebase relay status: %s", exc)
+                LOG.warning("Could not update Supabase relay status: %s", exc)
 
-    async def _listen_requests(self) -> None:
-        delay = 1
+    async def _poll_requests(self) -> None:
         while not self.stopping.is_set():
             try:
-                await self.refresh_auth()
-                async with self.db.stream(
-                    "GET", self._db_url("requests"), params={"auth": self.id_token},
-                    headers={"Accept": "text/event-stream"},
-                ) as response:
-                    if response.is_error:
-                        raise RuntimeError(f"Firebase request stream returned HTTP {response.status_code}.")
-                    delay = 1
-                    event_name = "message"
-                    data_lines: list[str] = []
-                    async for line in response.aiter_lines():
-                        if line.startswith("event:"):
-                            event_name = line[6:].strip()
-                        elif line.startswith("data:"):
-                            data_lines.append(line[5:].lstrip())
-                        elif not line and data_lines:
-                            raw = "\n".join(data_lines)
-                            data_lines.clear()
-                            if event_name in {"put", "patch"}:
-                                try:
-                                    self._handle_database_event(json.loads(raw))
-                                except json.JSONDecodeError:
-                                    LOG.warning("Ignored malformed Firebase stream event.")
-                            event_name = "message"
+                response = await self._admin_request(
+                    "GET", "relay_requests",
+                    params={
+                        "select": "request_id,user_id,payload",
+                        "response": "is.null",
+                        "order": "created_at.asc",
+                        "limit": "20",
+                    },
+                )
+                rows = response.json()
+                if not isinstance(rows, list):
+                    raise RuntimeError("Supabase returned invalid relay request data.")
+                for row in rows:
+                    if isinstance(row, dict):
+                        payload = row.get("payload")
+                        if not isinstance(payload, dict):
+                            payload = {}
+                        self._schedule_request(str(row.get("user_id", "")), str(row.get("request_id", "")), payload)
+                if time.monotonic() - self.last_cleanup > 300:
+                    await self._cleanup_old_requests()
+                    self.last_cleanup = time.monotonic()
+                if not rows:
+                    await asyncio.sleep(0.5)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                LOG.warning("Firebase request stream disconnected: %s; reconnecting in %s seconds.", exc, delay)
-                try:
-                    await asyncio.wait_for(self.stopping.wait(), timeout=delay)
-                except asyncio.TimeoutError:
-                    pass
-                delay = min(30, delay * 2)
+                LOG.warning("Supabase queue poll failed: %s; retrying shortly.", exc)
+                await asyncio.sleep(2)
 
-    def _handle_database_event(self, event: Any) -> None:
-        if not isinstance(event, dict):
-            return
-        path = event.get("path", "/")
-        data = event.get("data")
-        if not isinstance(path, str) or data is None:
-            return
-        parts = [part for part in path.strip("/").split("/") if part]
-        if not parts and isinstance(data, dict):
-            for uid, requests in data.items():
-                self._schedule_user_requests(uid, requests)
-        elif len(parts) == 1 and isinstance(data, dict):
-            self._schedule_user_requests(parts[0], data)
-        elif len(parts) == 2 and isinstance(data, dict):
-            self._schedule_request(parts[0], parts[1], data)
+    async def _cleanup_old_requests(self) -> None:
+        cutoff = datetime.fromtimestamp(time.time() - 86400, timezone.utc).isoformat()
+        await self._admin_request(
+            "DELETE", "relay_requests", params={"created_at": f"lt.{cutoff}"},
+        )
+        await self._admin_request(
+            "DELETE", "relay_sessions", params={"expires_at_ms": f"lt.{int(time.time() * 1000)}"},
+        )
 
-    def _schedule_user_requests(self, uid: str, requests: Any) -> None:
-        if not UID_PATTERN.fullmatch(str(uid)) or not isinstance(requests, dict):
+    def _schedule_request(self, uid: str, request_id: str, payload: Any) -> None:
+        if not UID_PATTERN.fullmatch(uid) or not UID_PATTERN.fullmatch(request_id) or not isinstance(payload, dict):
             return
-        for request_id, payload in requests.items():
-            if isinstance(payload, dict):
-                self._schedule_request(str(uid), str(request_id), payload)
-
-    def _schedule_request(self, uid: str, request_id: str, payload: dict) -> None:
-        if not UID_PATTERN.fullmatch(uid) or not UID_PATTERN.fullmatch(request_id):
+        if request_id in self.inflight:
             return
-        key = (uid, request_id)
-        if key in self.inflight:
-            return
-        self.inflight.add(key)
+        self.inflight.add(request_id)
         task = asyncio.create_task(self._process_request(uid, request_id, payload))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
@@ -260,21 +217,25 @@ class FirebaseRelayAgent:
                 result = await self._process_ws(uid, payload)
             else:
                 result = self._error(400, "Unsupported relay request.")
-            await self.db_put(f"responses/{uid}/{request_id}", result)
+            await self._store_response(uid, request_id, result)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            LOG.exception("Could not process Firebase relay request %s.", request_id)
+            LOG.exception("Could not process Supabase relay request %s.", request_id)
             try:
-                await self.db_put(f"responses/{uid}/{request_id}", self._error(503, str(exc)[:250]))
+                await self._store_response(uid, request_id, self._error(503, str(exc)[:250]))
             except Exception:
                 LOG.warning("Could not store failed relay response %s.", request_id)
         finally:
-            try:
-                await self.db_delete(f"requests/{uid}/{request_id}")
-            except Exception:
-                pass
-            self.inflight.discard((uid, request_id))
+            self.inflight.discard(request_id)
+
+    async def _store_response(self, uid: str, request_id: str, result: dict) -> None:
+        await self._admin_request(
+            "PATCH", "relay_requests",
+            params={"request_id": f"eq.{request_id}", "user_id": f"eq.{uid}"},
+            body={"response": result, "completed_at": datetime.now(timezone.utc).isoformat()},
+            prefer="return=minimal",
+        )
 
     async def _process_http(self, uid: str, packet: dict) -> dict:
         method = str(packet.get("method", "GET")).upper()
@@ -317,6 +278,7 @@ class FirebaseRelayAgent:
             if parsed.path == "/api/auth/logout" and response.status_code < 400:
                 await self._remove_session(uid)
             elif response.status_code < 400:
+                await self._touch_session(uid)
                 match = re.fullmatch(r"/api/devices/([^/]+)/revoke", parsed.path)
                 if match:
                     await self._revoke_device(match.group(1))
@@ -324,8 +286,7 @@ class FirebaseRelayAgent:
 
     async def _start_browser_session(self, uid: str, path: str, body: bytes, content_type: str) -> dict:
         client = httpx.AsyncClient(base_url=LOCAL_HTTP, timeout=45, follow_redirects=False)
-        headers = {"Content-Type": content_type or "application/json"}
-        response = await client.post(path, content=body, headers=headers)
+        response = await client.post(path, content=body, headers={"Content-Type": content_type or "application/json"})
         result = self._http_result(response)
         if response.status_code >= 400:
             await client.aclose()
@@ -334,11 +295,11 @@ class FirebaseRelayAgent:
             payload = response.json()
             device = payload["device"]
             session = {
-                "active": True,
-                "expires_at_ms": int(time.time() * 1000) + self.settings.session_ttl_minutes * 60 * 1000,
+                "user_id": uid,
                 "device_id": str(device["id"]),
                 "name": str(device["name"])[:80],
                 "kind": str(device["kind"]),
+                "expires_at_ms": int(time.time() * 1000) + self.settings.session_ttl_minutes * 60 * 1000,
             }
             csrf = str(payload["csrf_token"])
         except (KeyError, TypeError, ValueError):
@@ -349,13 +310,18 @@ class FirebaseRelayAgent:
             await old.client.aclose()
         self.sessions[uid] = session
         self.contexts[uid] = BrowserContext(
-            client,
-            csrf,
+            client, csrf,
             {"id": session["device_id"], "name": session["name"], "kind": session["kind"]},
             asyncio.Lock(),
         )
-        await self.db_put(f"sessions/{uid}", session)
+        await self._upsert_session(session)
         return result
+
+    async def _upsert_session(self, session: dict[str, Any]) -> None:
+        await self._admin_request(
+            "POST", "relay_sessions", params={"on_conflict": "user_id"}, body=session,
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
 
     async def _get_context(self, uid: str) -> BrowserContext | None:
         session = self.sessions.get(uid)
@@ -399,7 +365,17 @@ class FirebaseRelayAgent:
         if response.status_code == 200:
             context.csrf_token = str(response.json().get("csrf_token", ""))
             session["expires_at_ms"] = int(time.time() * 1000) + self.settings.session_ttl_minutes * 60 * 1000
-            await self.db_put(f"sessions/{uid}", session)
+            await self._upsert_session(session)
+
+    async def _touch_session(self, uid: str) -> None:
+        session = self.sessions.get(uid)
+        if session is None:
+            return
+        now_ms = int(time.time() * 1000)
+        refresh_window_ms = max(60_000, self.settings.session_ttl_minutes * 30_000)
+        if int(session.get("expires_at_ms", 0)) - now_ms < refresh_window_ms:
+            session["expires_at_ms"] = now_ms + self.settings.session_ttl_minutes * 60_000
+            await self._upsert_session(session)
 
     async def _process_ws(self, uid: str, packet: dict) -> dict:
         context = await self._get_context(uid)
@@ -418,11 +394,13 @@ class FirebaseRelayAgent:
                 LOCAL_WS, additional_headers=headers, open_timeout=10,
                 close_timeout=3, ping_interval=20, ping_timeout=30, max_size=1_000_000,
             ) as socket:
-                await socket.recv()  # Initial device.status event.
+                await socket.recv()
                 await socket.send(raw)
                 while True:
                     result = json.loads(await socket.recv())
                     if result.get("type") == "ack" and result.get("id") == message.get("id"):
+                        if result.get("ok"):
+                            await self._touch_session(uid)
                         return result
 
     async def _remove_session(self, uid: str) -> None:
@@ -431,7 +409,7 @@ class FirebaseRelayAgent:
         if context:
             await context.client.aclose()
         try:
-            await self.db_delete(f"sessions/{uid}")
+            await self._admin_request("DELETE", "relay_sessions", params={"user_id": f"eq.{uid}"})
         except Exception:
             pass
 
@@ -444,7 +422,7 @@ class FirebaseRelayAgent:
     def _http_result(response: httpx.Response) -> dict:
         body = response.content
         if len(body) > MAX_BODY_BYTES:
-            return FirebaseRelayAgent._error(413, "Free relay transfers are limited to 4 MB.")
+            return SupabaseRelayAgent._error(413, "Free relay transfers are limited to 4 MB.")
         headers = {
             name: response.headers[name]
             for name in ("content-type", "content-disposition", "cache-control")
@@ -466,9 +444,7 @@ class FirebaseRelayAgent:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
-    agent = FirebaseRelayAgent()
+    agent = SupabaseRelayAgent()
     try:
         await agent.run()
     except KeyboardInterrupt:

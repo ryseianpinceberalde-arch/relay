@@ -18,12 +18,12 @@
       this.closedByUser = false;
       this.authenticated = false;
       const relay = window.RELAY_CONFIG || {};
-      if (relay.mode === 'firebase-rtdb') {
-        window.FirebaseRelay.ensureAuth().then(() => {
+      if (relay.mode === 'supabase-poll') {
+        window.SupabaseRelay.ensureAuth().then(() => {
           if (this.closedByUser) return;
           this.authenticated = true;
-          window.FirebaseRelay.isOnline();
-          if (!this.freeStatusTimer) this.freeStatusTimer = window.setInterval(() => window.FirebaseRelay.isOnline(), 15000);
+          window.SupabaseRelay.isOnline();
+          if (!this.freeStatusTimer) this.freeStatusTimer = window.setInterval(() => window.SupabaseRelay.isOnline(), 15000);
         }).catch(error => {
           this.authenticated = false;
           this.dispatchEvent(new CustomEvent('connection', { detail: { connected: false, error: error.message } }));
@@ -88,10 +88,10 @@
 
     send(type, data = {}) {
       const relay = window.RELAY_CONFIG || {};
-      if (relay.mode === 'firebase-rtdb') {
-        if (!this.authenticated || !window.FirebaseRelay.online) return Promise.reject(new Error('Windows control channel is offline.'));
+      if (relay.mode === 'supabase-poll') {
+        if (!this.authenticated || !window.SupabaseRelay.online) return Promise.reject(new Error('Windows control channel is offline.'));
         const id = `${Date.now().toString(36)}-${(++this.counter).toString(36)}`;
-        return window.FirebaseRelay.sendControl({ id, type, data }, 10000).then(ack => {
+        return window.SupabaseRelay.sendControl({ id, type, data }, 10000).then(ack => {
           if (ack && ack.ok) return ack.result;
           throw new Error(ack?.error || 'Command failed.');
         });
@@ -112,7 +112,7 @@
       this.closedByUser = true;
       if (this.freeStatusTimer) window.clearInterval(this.freeStatusTimer);
       this.freeStatusTimer = null;
-      window.FirebaseRelay?.close();
+      window.SupabaseRelay?.close();
       if (this.socket) this.socket.close();
     }
   }

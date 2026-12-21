@@ -25,10 +25,9 @@ class Settings(BaseSettings):
     allowed_android_packages: str = "com.android.settings,com.android.chrome"
     cloud_relay_url: str = ""
     agent_token: str = ""
-    firebase_api_key: str = ""
-    firebase_database_url: str = ""
-    firebase_agent_uid: str = ""
-    firebase_agent_refresh_token: str = ""
+    supabase_url: str = ""
+    supabase_publishable_key: str = ""
+    supabase_secret_key: str = ""
 
     def validate_secrets(self) -> None:
         if len(self.admin_password) < 12 or self.admin_password.startswith("replace-with-"):

@@ -10,7 +10,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
-    if ((window.RELAY_CONFIG || {}).mode !== 'firebase-rtdb') {
+    if ((window.RELAY_CONFIG || {}).mode !== 'supabase-poll') {
       try {
         const response = await fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' });
         if (response.ok) { location.replace('/'); return; }

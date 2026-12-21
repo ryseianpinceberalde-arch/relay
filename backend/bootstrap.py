@@ -37,10 +37,9 @@ def main() -> int:
         "ADB_PATH=adb\n"
         "SCRCPY_PATH=scrcpy\n"
         "ALLOWED_ANDROID_PACKAGES=com.android.settings,com.android.chrome\n"
-        "FIREBASE_API_KEY=\n"
-        "FIREBASE_DATABASE_URL=\n"
-        "FIREBASE_AGENT_UID=\n"
-        "FIREBASE_AGENT_REFRESH_TOKEN=\n"
+        "SUPABASE_URL=\n"
+        "SUPABASE_PUBLISHABLE_KEY=\n"
+        "SUPABASE_SECRET_KEY=\n"
         "# Optional: semicolon-separated absolute folder paths, e.g. C:\\Users\\Name\\Downloads;C:\\Users\\Name\\Documents\n"
         "FILE_ROOTS=\n"
         "COOKIE_SECURE=false\n"
@@ -50,7 +49,7 @@ def main() -> int:
         env_path.chmod(0o600)
     except OSError:
         pass
-    print("Created .env. Keep it private; it contains the dashboard password and signing secret.")
+    print("Created .env. Keep it private; it contains the dashboard password and service credentials.")
     return 0
 
 
