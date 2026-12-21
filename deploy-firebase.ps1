@@ -30,6 +30,18 @@ function Set-EnvValue([string]$Name, [string]$Value) {
     [IO.File]::WriteAllText($EnvPath, ([string]::Join([Environment]::NewLine, $lines) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
 }
 
+if ($Values['SUPABASE_URL']) {
+    try {
+        $SupabaseUri = [Uri]$Values['SUPABASE_URL']
+        if ($SupabaseUri.Host -in @('supabase.com', 'www.supabase.com') -and $SupabaseUri.AbsolutePath -match '^/dashboard/project/([a-z0-9]{20})(?:/|$)') {
+            $Values['SUPABASE_URL'] = "https://$($Matches[1]).supabase.co"
+            Set-EnvValue 'SUPABASE_URL' $Values['SUPABASE_URL']
+            Write-Output 'Converted the Supabase dashboard URL to the project API URL.'
+        }
+    }
+    catch { throw 'SUPABASE_URL is not a valid URL.' }
+}
+
 if (-not $Values['SUPABASE_URL']) {
     $Values['SUPABASE_URL'] = (Read-Host 'Paste the Supabase Project URL').Trim()
     Set-EnvValue 'SUPABASE_URL' $Values['SUPABASE_URL']
@@ -60,7 +72,7 @@ if ($Values['SUPABASE_SECRET_KEY'].StartsWith('eyJ')) {
     $AdminHeaders['Authorization'] = "Bearer $($Values['SUPABASE_SECRET_KEY'])"
 }
 try {
-    $null = Invoke-RestMethod -Method Get -Uri ($Values['SUPABASE_URL'].TrimEnd('/') + '/rest/v1/relay_status?select=status_id&limit=1') -Headers $AdminHeaders -TimeoutSec 15
+    $null = Invoke-RestMethod -Method Get -Uri ($Values['SUPABASE_URL'].TrimEnd('/') + '/rest/v1/relay_status?select=status_id&limit=1') -Headers $AdminHeaders -UserAgent 'remote-control-deploy/1.0' -TimeoutSec 15
 }
 catch {
     throw 'Supabase is not ready. Create the tables and policies by running supabase\schema.sql in the Supabase SQL Editor, and enable Anonymous sign-ins.'
